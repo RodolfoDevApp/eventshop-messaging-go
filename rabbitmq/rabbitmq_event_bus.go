@@ -49,6 +49,7 @@ func NewRabbitMqEventBus(
 
 // Publish publica un evento de integracion.
 // El tipo se obtiene del nombre del struct y se usa como routing key.
+// Publish publica un evento de integracion.
 func (b *RabbitMqEventBus) Publish(ctx context.Context, event primitives.Event) error {
 	if event == nil {
 		return fmt.Errorf("event is nil")
@@ -58,31 +59,41 @@ func (b *RabbitMqEventBus) Publish(ctx context.Context, event primitives.Event) 
 		return err
 	}
 
-	// Nombre del tipo como routing key y type del envelope.
-	eventType := typeNameOf(event)
+	var envelope primitives.IntegrationEventEnvelope
 
-	payloadBytes, err := json.Marshal(event)
-	if err != nil {
-		b.logger.Printf("Error marshaling event type=%s: %v", eventType, err)
-		return err
+	if ev, ok := event.(*primitives.IntegrationEventEnvelope); ok {
+		envelope = *ev
+	} else {
+		eventType := typeNameOf(event)
+
+		payloadBytes, err := json.Marshal(event)
+		if err != nil {
+			b.logger.Printf("Error marshaling event type=%s: %v", eventType, err)
+			return err
+		}
+
+		envelope = primitives.NewIntegrationEventEnvelope(eventType, string(payloadBytes))
 	}
 
-	envelope := primitives.NewIntegrationEventEnvelope(eventType, string(payloadBytes))
+	// Aseguramos routingKey: si no viene, usamos el Type del envelope
+	routingKey := envelope.GetRoutingKey()
+	if routingKey == "" {
+		routingKey = envelope.Type
+		envelope.SetRoutingKey(routingKey)
+	}
 
 	body, err := json.Marshal(envelope)
 	if err != nil {
-		b.logger.Printf("Error marshaling envelope type=%s: %v", eventType, err)
+		b.logger.Printf("Error marshaling envelope type=%s: %v", envelope.Type, err)
 		return err
 	}
 
-	routingKey := envelope.GetRoutingKey()
-
 	b.logger.Printf("Publishing event type=%s exchange=%s routingKey=%s",
-		eventType, b.opts.ExchangeName, routingKey)
+		envelope.Type, b.opts.ExchangeName, routingKey)
 
 	pub := amqp.Publishing{
 		ContentType:  "application/json",
-		DeliveryMode: amqp.Persistent, // 2
+		DeliveryMode: amqp.Persistent,
 		Body:         body,
 	}
 
@@ -94,7 +105,7 @@ func (b *RabbitMqEventBus) Publish(ctx context.Context, event primitives.Event) 
 		false,
 		pub,
 	); err != nil {
-		b.logger.Printf("Error publishing event type=%s: %v", eventType, err)
+		b.logger.Printf("Error publishing event type=%s: %v", envelope.Type, err)
 		return err
 	}
 
